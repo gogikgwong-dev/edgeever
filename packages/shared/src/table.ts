@@ -14,8 +14,8 @@ import {
 export * from "./table-select-color";
 import {
   DEFAULT_TABLE_VIEW_ID, TABLE_VIEW_SCHEMA_VERSION, TABLE_LAYOUT_SCHEMA_VERSION, TABLE_ENGINE_SCHEMA_VERSION, TABLE_VIEW_FILTER_LIMIT,
-  TABLE_OPTION_LIMIT, isOptionList, isValidTypedTableFilter, matchesTypedTableFilter, tableViewWeek, tableFilterNeedsValue,
-  TABLE_MIN_FIELD_WIDTH, TABLE_MAX_FIELD_WIDTH, TABLE_ROW_HEIGHTS, type TableViewColumn, type NamedTableView, type TableViewFilter, type TableViewOperator, type TableViewSort, type TypedTableFilter,
+  isValidTypedTableFilter, matchesTypedTableFilter, tableViewWeek, tableFilterNeedsValue,
+  type NamedTableView, type TableViewFilter, type TableViewOperator, type TableViewSort, type TypedTableFilter,
 } from "./table-view";
 
 export * from "./table-view";
@@ -98,6 +98,7 @@ export type TableSummaryPreview = {
 const TABLE_MARKER = "edgeever-table-v1";
 const TABLE_COMMENT = new RegExp(`<!--\\s*${TABLE_MARKER}:([\\s\\S]*?)\\s*-->`);
 export const FIELD_NAME_LIMIT = 80;
+const OPTION_LIMIT = 40;
 export const CELL_TEXT_LIMIT = 2000;
 const ATTACHMENT_ID_PATTERN = /^[A-Za-z0-9_-]{1,80}$/;
 const ATTACHMENT_BYTE_LIMIT = 1024 * 1024 * 1024;
@@ -146,7 +147,7 @@ const cleanOptions = (value: unknown) => {
     const option = item.replace(/\s+/g, " ").trim().slice(0, FIELD_NAME_LIMIT);
     if (!option || options.includes(option)) continue;
     options.push(option);
-    if (options.length >= TABLE_OPTION_LIMIT) break;
+    if (options.length >= OPTION_LIMIT) break;
   }
   return options;
 };
@@ -252,11 +253,6 @@ function parseTableCalculations(value: Record<string, unknown>, fields: TableFie
     if ("today" in node) return value.schemaVersion === TABLE_ENGINE_SCHEMA_VERSION && node.today === true;
     if ("variable" in node) return typeof node.variable === "string" && !!variables?.has(node.variable);
     if ("field" in node) return known(node.field) && (node.previous === undefined || (!!variables && typeof node.previous === "boolean"));
-    if (node.op === "in" || node.op === "notIn") {
-      const ref = node.value;
-      return value.schemaVersion === TABLE_ENGINE_SCHEMA_VERSION && isOptionList(node.values)
-        && isRecord(ref) && fields.some(field => field.id === ref.field && field.type === "select") && valid(ref, variables);
-    }
     if (typeof node.op === "string" && (formulaUnaryOps as readonly string[]).includes(node.op)) {
       return (!engineOnlyFormulaOps.has(node.op) || value.schemaVersion === TABLE_ENGINE_SCHEMA_VERSION) && valid(node.value, variables);
     }
@@ -353,8 +349,7 @@ const parseNamedTableViews = (value: unknown, fields: TableField[]): NamedTableV
         const value = typeof rule.value === "string" ? rule.value.slice(0, CELL_TEXT_LIMIT)
           : typeof rule.value === "number" || typeof rule.value === "boolean" ? rule.value : undefined;
         const filter: TypedTableFilter = { fieldId: field.id, operator,
-          ...(operator === "in" || operator === "notIn" ? { values: rule.values as string[] } :
-            tableFilterNeedsValue(operator) && value !== undefined ? { value } : {}),
+          ...(tableFilterNeedsValue(operator) && value !== undefined ? { value } : {}),
           ...(operator === "between" && typeof rule.endValue === "string" ? { endValue: rule.endValue } : {}),
         };
         if (!isValidTypedTableFilter(field, filter)) return null;
@@ -370,30 +365,6 @@ const parseNamedTableViews = (value: unknown, fields: TableField[]): NamedTableV
       sorts.push({ fieldId: rule.fieldId, direction: rule.direction, ...(rule.legacy === true ? { legacy: true } : {}) });
     }
     const parsed: NamedTableView = { id: view.id, name: view.name.trim(), match: view.match, filters, sorts };
-    if (view.rowHeight !== undefined) {
-      const height = TABLE_ROW_HEIGHTS.find(value => value === view.rowHeight);
-      if (!height) return null;
-      parsed.rowHeight = height;
-    }
-    if (view.columns !== undefined) {
-      if (!Array.isArray(view.columns) || view.columns.length > fields.length) return null;
-      const columns: TableViewColumn[] = [];
-      const seen = new Set<string>();
-      for (const column of view.columns) {
-        if (!isRecord(column) || typeof column.fieldId !== "string" || !fieldIds.has(column.fieldId) || seen.has(column.fieldId)) return null;
-        const width = column.width;
-        if (width !== undefined && (typeof width !== "number" || !Number.isInteger(width)
-          || width < TABLE_MIN_FIELD_WIDTH || width > TABLE_MAX_FIELD_WIDTH)) return null;
-        if ((column.hidden !== undefined && typeof column.hidden !== "boolean")
-          || (column.freezeEnd !== undefined && typeof column.freezeEnd !== "boolean")
-          || (column.freezeEnd && (column.hidden || columns.some(item => item.freezeEnd)))) return null;
-        seen.add(column.fieldId);
-        columns.push({ fieldId: column.fieldId, ...(column.hidden && { hidden: true }),
-          ...(column.freezeEnd && { freezeEnd: true }), ...(width !== undefined ? { width } : {}) });
-      }
-      if (columns.length === fields.length && columns.every(column => column.hidden)) return null;
-      if (columns.length) parsed.columns = columns;
-    }
     const layout = view.layout;
     if (layout !== undefined) {
       if (!isRecord(layout) || (layout.type !== "board" && layout.type !== "calendar") || typeof layout.fieldId !== "string") return null;
@@ -414,13 +385,6 @@ export const getTableViews = (document: TableDocument): NamedTableView[] => docu
     filters: document.view.filters.map((filter) => ({ ...filter, legacy: true })),
     sorts: document.view.sort ? [{ ...document.view.sort, legacy: true }] : [],
   }];
-
-/** Append fields created since this view was last arranged in schema order. */
-export function getTableViewColumns(fields: TableField[], view?: NamedTableView): TableViewColumn[] {
-  const columns = view?.columns ?? [];
-  const configured = new Set(columns.map(column => column.fieldId));
-  return [...columns, ...fields.filter(field => !configured.has(field.id)).map(field => ({ fieldId: field.id }))];
-}
 
 const legacyViewProjection = (view: NamedTableView, fields: TableField[]): TableView | null => {
   if (view.match !== "all" || view.sorts.length > 1) return null;
@@ -448,7 +412,7 @@ export const saveTableViews = (document: TableDocument, views: NamedTableView[])
   const validated = parseNamedTableViews(views, document.fields);
   if (!validated) throw new Error("Invalid table views");
   const first = validated[0]!;
-  if (document.schemaVersion === TABLE_SCHEMA_VERSION && !first.layout && !first.columns && !first.rowHeight && validated.length === 1 && first.id === DEFAULT_TABLE_VIEW_ID && !first.name) {
+  if (document.schemaVersion === TABLE_SCHEMA_VERSION && !first.layout && validated.length === 1 && first.id === DEFAULT_TABLE_VIEW_ID && !first.name) {
     const view = legacyViewProjection(first, document.fields);
     if (view) return { ...document, view };
   }
@@ -553,28 +517,6 @@ function readTableDocumentJson(json: string | null, includeRecords: boolean): Ta
 export { readTableDocumentJson as parseTableDocumentJson };
 export const parseTableDocument = (markdown: string | null | undefined) => readTableDocumentJson(decodeTableDocumentMarker(markdown), true);
 export const parseTableDocumentMetadata = (markdown: string | null | undefined) => readTableDocumentJson(decodeTableDocumentMarker(markdown), false);
-
-// Canonical markers put fields before records. A wide or differently ordered
-// header needs the full legacy parser instead of a guess from a truncated field.
-export const tablePageEntryFromPrefix = (prefix: string): boolean | null => {
-  if (prefix.includes("-->")) return Boolean(getTablePageField(parseTableDocumentMetadata(prefix)));
-  const start = `<!-- ${TABLE_MARKER}:`;
-  if (!prefix.startsWith(start)) return null;
-  try {
-    const raw = prefix.slice(start.length);
-    const json = decodeBase64Url(raw.slice(0, raw.length - raw.length % 4));
-    const end = json.indexOf(',"records":[');
-    if (end < 0) return null;
-    const header = JSON.parse(json.slice(0, end) + "}");
-    if (![TABLE_SCHEMA_VERSION, TABLE_VIEW_SCHEMA_VERSION, TABLE_LAYOUT_SCHEMA_VERSION, TABLE_ENGINE_SCHEMA_VERSION].includes(header.schemaVersion)
-      || !Array.isArray(header.fields)) return null;
-    const fields = header.fields.map(parseField);
-    if (fields.includes(null)) return null;
-    return Boolean(getTablePageField({ fields }));
-  } catch {
-    return null;
-  }
-};
 
 export const hasTableDocumentMarker = (markdown: string | null | undefined) =>
   Boolean(markdown?.match(TABLE_COMMENT));
@@ -856,14 +798,6 @@ export const updateTableField = (document: TableDocument, fieldId: string, patch
   };
 };
 
-function remainingColumns(columns: TableViewColumn[], fieldId: string, count: number) {
-  const remaining = columns.filter(column => column.fieldId !== fieldId);
-  if (remaining.length === count && remaining.every(column => column.hidden)) {
-    remaining[0] = { ...remaining[0]!, hidden: false };
-  }
-  return remaining;
-}
-
 export const removeTableField = (document: TableDocument, fieldId: string): TableDocument => {
   if (calculationFields(document).has(fieldId)) throw new Error(`Field used by a formula or automation: ${fieldId}`);
   if (getTableViews(document).some(view => view.layout?.fieldId === fieldId)) {
@@ -880,7 +814,6 @@ export const removeTableField = (document: TableDocument, fieldId: string): Tabl
     ...document, fields, records,
     views: document.views.map((view) => ({
       ...view,
-      ...(view.columns && { columns: remainingColumns(view.columns, fieldId, fields.length) }),
       filters: view.filters.filter((filter) => filter.fieldId !== fieldId),
       sorts: view.sorts.filter((sort) => sort.fieldId !== fieldId),
     })),

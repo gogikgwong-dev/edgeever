@@ -11,7 +11,6 @@ import {
   hasTableDocumentMarker,
   parseTableDocument,
   parseTableDocumentMetadata,
-  tablePageEntryFromPrefix,
   removeTableField,
   replaceTableView,
   serializeTableDocument,
@@ -34,34 +33,6 @@ describe("structured table documents", () => {
     for (const value of ["2026-02-29", "2026-04-31", "2026-12-12T00:00:00Z", "TBD", "", null]) {
       expect(isCalendarDate(value)).toBe(false);
     }
-  });
-
-  test("hidden and frozen columns cannot leave a grid inaccessible", () => {
-    const seed = createDefaultTableDocument();
-    const [grid] = getTableViews(seed);
-    const columns = seed.fields.map(({ id }) => ({ fieldId: id, hidden: true }));
-    expect(() => saveTableViews(seed, [{ ...grid, columns }])).toThrow();
-    columns[0] = { fieldId: seed.fields[0].id, freezeEnd: true };
-    const saved = saveTableViews(seed, [{ ...grid, columns }]);
-    const restored = parseTableDocument(serializeTableDocument(saved));
-    expect(getTableViews(restored)[0].columns).toEqual(columns);
-    const removed = removeTableField(restored, seed.fields[0].id);
-    expect(getTableViews(parseTableDocument(serializeTableDocument(removed)))[0].columns[0].hidden).toBeUndefined();
-    columns[1] = { ...columns[1], freezeEnd: true };
-    expect(() => saveTableViews(seed, [{ ...grid, columns }])).toThrow();
-    columns[1].hidden = false;
-    expect(() => saveTableViews(seed, [{ ...grid, columns }])).toThrow();
-  });
-
-  test("row heights upgrade legacy grids and round-trip per view", () => {
-    const seed = createDefaultTableDocument();
-    const [grid] = getTableViews(seed);
-    expect(grid.rowHeight).toBeUndefined();
-    for (const rowHeight of ["low", "medium", "high", "extraHigh", "auto"]) {
-      const updated = saveTableViews(seed, [{ ...grid, rowHeight }]);
-      expect(getTableViews(parseTableDocument(serializeTableDocument(updated)))[0].rowHeight).toBe(rowHeight);
-    }
-    expect(() => saveTableViews(seed, [{ ...grid, rowHeight: "invalid" }])).toThrow();
   });
 
   test("layout views upgrade on demand, retain field bindings and never downgrade on removal", () => {
@@ -301,22 +272,6 @@ test("row note entry supports any single text column and stays mutually exclusiv
   expect(parsed?.fields.filter((field) => field.page === true).map((field) => field.id)).toEqual(["fld_notes"]);
 });
 
-test("reads a complete entry field from a legacy marker prefix and defers wide headers", () => {
-  const table = createDefaultTableDocument();
-  const prefix = () => serializeTableDocument(table).split("\n\n").at(-1).slice(0, 4096);
-  table.records = Array.from({ length: 200 }, (_, i) => ({ id: String(i), cells: { fld_name: "内容".repeat(100) } }));
-  table.fields[0].page = true;
-  for (const schemaVersion of [1, 2, 3, 4]) {
-    table.schemaVersion = schemaVersion;
-    expect(tablePageEntryFromPrefix(prefix())).toBe(true);
-  }
-  table.schemaVersion = 1;
-  table.fields[0].page = false;
-  expect(tablePageEntryFromPrefix(prefix())).toBe(false);
-  table.fields = Array.from({ length: 100 }, (_, i) => ({ id: String(i), name: "长字段名".repeat(10), type: "text", page: i === 99 }));
-  expect(tablePageEntryFromPrefix(prefix())).toBeNull();
-  expect(getTablePageField(parseTableDocumentMetadata(serializeTableDocument(table))).id).toBe("99");
-});
 
 test("v3 layouts and datetime fields preserve mutually exclusive row note columns", () => {
   let doc = addTableField(createDefaultTableDocument(), { id: "fld_notes", name: "Notes", type: "text" });
